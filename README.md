@@ -1,3 +1,5 @@
+# ADHD-200 Dynamic rs-fMRI Classification Pipeline
+
 MATLAB code accompanying:
 
 > Alfawaz, K.M., Balfagih, Z., Almohammedi, A.A., & Balfaqih, M. "Dynamic Resting-state fMRI Features for ADHD Classification Using Hybrid Deep Learning Architectures."

@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite both the software (via its Zenodo DOI) and the accompanying paper."
+type: software
+title: "ADHD-200 Dynamic rs-fMRI Classification Pipeline"
+authors:
+  - family-names: "Alfawaz"
+    given-names: "Khaled M."
+    affiliation: "King Abdulaziz University"
+  - family-names: "Balfagih"
+    given-names: "Zain"
+    affiliation: "Effat University"
+  - family-names: "Almohammedi"
+    given-names: "Akram A."
+    affiliation: "École de Technologie Supérieure (ÉTS)"
+  - family-names: "Balfaqih"
+    given-names: "Mohammed"
+    affiliation: "University of Jeddah"
+license: MIT
+repository-code: "https://github.com/YOUR_GITHUB_USERNAME/adhd200-pipeline"
+version: 1.0.0
+date-released: "2026-XX-XX"
+preferred-citation:
+  type: article
+  title: "Dynamic Resting-state fMRI Features for ADHD Classification Using Hybrid Deep Learning Architectures"
+  authors:
+    - family-names: "Alfawaz"
+      given-names: "Khaled M."
+    - family-names: "Balfagih"
+      given-names: "Zain"
+    - family-names: "Almohammedi"
+      given-names: "Akram A."
+    - family-names: "Balfaqih"
+      given-names: "Mohammed"
+  journal: "TBD"
+  year: 2026
+  doi: "TBD"
