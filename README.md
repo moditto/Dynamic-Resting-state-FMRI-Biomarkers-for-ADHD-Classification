@@ -1,87 +1,145 @@
-# ADHD-200 Dynamic rs-fMRI Classification Pipeline
+# Cross-site evaluation of static and dynamic rs-fMRI features for ADHD classification
 
-MATLAB code accompanying:
+Code and participant lists for:
 
-> Alfawaz, K.M., Balfagih, Z., Almohammedi, A.A., & Balfaqih, M. "Dynamic Resting-state fMRI Features for ADHD Classification Using Hybrid Deep Learning Architectures."
+> Alfawaz, K.M., Balfagih, Z., Almohammedi, A.A., Balfaqih, M. *Cross-Site Evaluation of Static and Dynamic Resting-State fMRI Features for ADHD Classification Beyond Age, Sex, and Head Motion.* Submitted to *Brain Sciences* (MDPI).
 
-This repository contains the complete pipeline used for preprocessing, feature extraction, model training, evaluation, and confound analysis reported in the manuscript. Raw ADHD-200 imaging data is **not** included (see [Data Availability](#data-availability) below) — this repository contains only the analysis code.
+The study measures how much static and dynamic ALFF, fALFF and functional connectivity (FC) add to a baseline of age, sex and head motion when ADHD classifiers are tested at sites they have never seen (645 participants, five ADHD-200 sites, 230 cortical, subcortical and cerebellar regions).
+
+No imaging data are included. The ADHD-200 data are available from the International Neuroimaging Data-sharing Initiative: <https://fcon_1000.projects.nitrc.org/indi/adhd200/>.
+
+## Repository layout
+
+```
+setup/           prepare the raw ADHD-200 BIDS download for DPARSF; optional DPARSF patches
+preprocessing/   MATLAB preprocessing and 230-region signal extraction (SPM12 + DPABI/DPARSF)
+atlas/           230-region whole-brain atlas (MNI 2 mm and the resliced copy used) and labels
+data/            eligible participants, analysed sample with exclusion reasons, preprocessing log
+analysis/        Python analysis: features, models, bounds, sensitivity analyses, tables
+analysis/checks/ numerical checks reported in the article
+run_all.sh       the whole Python analysis in the order used for the article
+```
 
 ## Requirements
 
-- MATLAB R2021b or later
-- [DPARSF](http://rfmri.org/DPARSF) (Data Processing Assistant for Resting-State fMRI), which requires [SPM12](https://www.fil.ion.ucl.ac.uk/spm/software/spm12/)
-- MATLAB Deep Learning Toolbox
-- MATLAB Statistics and Machine Learning Toolbox
-- MATLAB Image Processing Toolbox
-- MATLAB Parallel Computing Toolbox (optional, speeds up preprocessing)
+- MATLAB (R2021b or later) with SPM12 and DPABI/DPARSF (V5.4 was used)
+- Python 3.11 or later with the packages in `requirements.txt` (tested with Python 3.13, NumPy 2.5, SciPy 1.18, pandas 3.0, scikit-learn 1.9, statsmodels 0.15, Matplotlib 3.11)
 
-## Repository structure
+## 1. Preparing the data (`setup/`)
 
+1. Download the BIDS release of the KKI, NYU, NeuroIMAGE, OHSU and Peking 1–3 cohorts.
+2. `reorganizeBIDSforDPARSF.m` copies each participant's functional and T1 images into `FunRaw/<id>/` and `T1Raw/<id>/`.
+3. `buildFinalCohort.m` merges the participant tables and keeps participants with a known diagnosis, usable functional and anatomical images and passing quality control. Its output is `data/participants.csv` (678 participants).
+4. `buildFilteredInputFolders.m` copies only those participants into a clean input folder.
+5. Depending on the DPARSF release, three patches may be needed for unattended runs. Each one backs up `DPARSFA_run.m` before changing it:
+   - `patchDPARSFA_DisableInternalParfor.m`
+   - `patchDPARSFA_FixParallelWorkersNumberCheck.m`
+   - `patchDPARSFA_SuppressCoT1Dialog.m`
+
+## 2. Preprocessing (`preprocessing/`)
+
+```matlab
+addpath('preprocessing')
+copyfile('atlas/rWholeBrain230.nii', 'D:\ADHD200_proc')
+run_preprocessing('D:\ADHD200_proc', 'D:\ADHD200_input', 'data\participants.csv', 'pilot')  % 10 test scans
+run_preprocessing('D:\ADHD200_proc', 'D:\ADHD200_input', 'data\participants.csv')           % everyone (resumable)
+export_roi_signals('D:\ADHD200_proc', 'data\participants.csv')
 ```
-preprocessing/        DPARSF configuration, patches, cohort building, motion QC
-feature_extraction/   ALFF/fALFF/dALFF/dfALFF computation, sliding-window features
-models/                Deep learning architectures (LSTM, TCN, CNN-LSTM, CNN-TCN, standalone CNN)
-evaluation/            Statistics toolkit, cross-validation harness, final model evaluation, figures
-confound_analysis/     Site, motion, and demographic confound control analyses
-utils/                 Demo/orchestration scripts
+
+`run_preprocessing` also accepts `'all', k, n` to run worker *k* of *n* in parallel MATLAB sessions. For each participant it does the following:
+
+- Removes the first four volumes.
+- Moves the image origins to the brain centre (`recenter_origin.m`).
+- Applies slice-timing correction with the cohort's acquisition order (`slice_timing.m`, cached in `slice_timing_by_cohort.csv`).
+- Runs realignment, then unified segmentation with normalisation to MNI space. EPI-template normalisation is a fallback if any region is left without signal.
+- Regresses a constant, a linear trend, six realignment parameters and the mean white-matter and CSF signals. A second version also regresses the global signal.
+- Extracts the unfiltered mean series of the 230 regions.
+
+`export_roi_signals` writes `roi_signals.mat` and `participants_export.csv`, which are the inputs to the Python analysis. The log of every attempt is in `data/preprocessing_log.csv`; the latest attempt per participant counts.
+
+## 3. Analysis (`analysis/`, `run_all.sh`)
+
+Paths are set by environment variables (`analysis/config.py`):
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `ADHD_EXPORT` | folder with `roi_signals.mat` and `participants_export.csv` | `export` |
+| `ADHD_OUT` | output root (created) | `output` |
+| `ADHD_SUBJECTS` | per-participant preprocessing outputs (saved nuisance regressors, used by `motion.py`) | `subjects` |
+
+```bash
+pip install -r requirements.txt
+ADHD_EXPORT=/path/to/export ADHD_OUT=output ADHD_SUBJECTS=/path/to/subjects ./run_all.sh
 ```
 
-## Pipeline order
+### Scripts
 
-The scripts are meant to be run in this order against your own local copy of the ADHD-200 dataset:
+| Script | What it does |
+| --- | --- |
+| `build_features.py` | Computes motion (framewise displacement), the motion exclusion and four feature sets for GSR/no GSR and full scan/first 180 s: static mALFF and fALFF, dynamic ALFF summaries, static FC, dynamic FC SD. |
+| `loso.py` | Fits the leave-one-site-out baseline (age, sex, mean FD) and two-stage imaging models, computes paired bootstrap differences, and runs the analyses without FD, in boys, and for sex prediction. |
+| `posthoc.py` | Analyses from saved predictions: per-site gains, baseline ablation, adjusted association, thresholds, chosen penalties, included vs excluded participants. |
+| `bounds_cohorts_regions.py` | Upper bounds, leave-one-cohort-out predictions, cortical vs subcortical/cerebellar regions, regularisation checks, pooled vs held-out-site evaluation and site identification. |
+| `bounds_male.py` | Upper bounds in male participants. |
+| `wide_grid_fcdfc.py` | Wide penalty grid for static + dynamic FC. |
+| `extras.py` | Baseline + dynamic ALFF, random-effects pooling over cohorts, and the correlation of scan duration with dynamic summaries. |
+| `new_site.py` | Gain at a new site or cohort: DerSimonian–Laird, REML with modified Hartung–Knapp, and a Bayesian normal–normal model. |
+| `extended.py` | Other classifiers, feature representations, nested tuning, window settings, and the analysis in girls. |
+| `integration_harmonisation.py` | One-stage and imaging × sex models, within-site standardisation, ComBat. |
+| `site_identification.py` | Site identification after harmonisation (inductive) with a permutation null. |
+| `harmonisation_pooled.py` | Pooled-CV diagnosis AUC before and after harmonisation. |
+| `motion.py` | Complete 24-parameter motion model, censoring, low-motion subsample. |
+| `refit_bootstrap.py`, `refit_summary.py` | Full-pipeline refits on bootstrap resamples (model-training uncertainty). |
+| `duration_truncation.py` | Dynamic summaries from the first 180, 240, 300 and 360 s of the same scans. |
+| `make_tables.py` | Writes all LaTeX table rows, number macros and Figures 2–3 from the result files. |
+| `features.py`, `cvtools.py`, `rowspace_lr.py`, `config.py` | Shared code. `rowspace_lr` fits L2 logistic regression exactly in the row space of the training data, so full-pipeline refits are fast. |
+| `checks/check_fwl.py` | The two-step 24-parameter cleaning equals one joint regression. |
+| `checks/check_nuisance_basis.py` | Rank condition for every participant, recovered vs saved nuisance design, and two-step vs joint regression (`output/GSR/motion/nuisance_check.csv`). |
+| `checks/check_rowspace_lr.py` | `rowspace_lr` equals the full fit. |
 
-### 1. Preprocessing (`preprocessing/`)
-- `checkToolboxes.m` — verify required MATLAB toolboxes are licensed and available
-- `reorganizeBIDSforDPARSF.m`, `buildFilteredInputFolders.m` — reorganize raw ADHD-200 downloads into DPARSF's expected folder structure
-- `buildDPARSFCfg.m` — builds the DPARSF configuration struct (preprocessing steps, motion thresholds, atlas selection)
-- `patchDPARSFA_*.m` — four small patches to DPARSF's own `DPARSFA_run.m` fixing bugs encountered during preprocessing (parallel worker handling, a `.DS_Store` file-count bug, a co-registration dialog that blocks headless runs, and an internal `parfor` conflict) — apply these to your local DPARSF installation before running
-- `processOneSubjectDPARSF.m`, `runDPARSFPreprocessing.m`, `runDPARSFPreprocessingParallel.m` — run DPARSF preprocessing (slice-timing, realignment, normalization, nuisance regression, smoothing) per subject
-- `extractROIsBatch.m`, `resampleAtlasTo3mm.m` — extract ROI-averaged time series using the Schaefer-200 atlas
-- `computeMotionAndFinalizeCohort.m` — computes per-subject motion metrics (max translation/rotation, mean framewise displacement) from DPARSF's realignment parameters, applies the motion exclusion threshold (>3mm translation or >3° rotation), and produces the final analyzed cohort
-- `buildFinalCohort.m`, `loadRealDPARSFCohort.m`, `phenotypicInspect.m` — cohort assembly and phenotypic data (age, sex, diagnosis) integration
-- `diagnoseROIOrdering.m` — diagnostic used to confirm ROI ordering/spatial structure during pipeline validation
+### Where each result comes from
 
-### 2. Feature extraction (`feature_extraction/`)
-- `DataPipeline.m` — core feature computation: static ALFF/fALFF (whole-scan-duration, whole-brain mALFF-standardized per Zang et al. 2007) and dynamic dALFF/dfALFF (sliding-window, L=30 volumes, step=1, per-subject native scan length), plus data-formatting helpers for each model architecture's expected input shape
-- `runFeatureExtraction.m` — orchestrates feature extraction across the full cohort, saves `extracted_features.mat`
-- `runWindowSizeRobustness.m` — sensitivity analysis across window lengths L ∈ {15, 30, 45, 60} volumes
-- `runDegreeCentralityComparison.m` — computes degree centrality (DC) as an alternative feature, compares against ALFF/fALFF alone and fused
+| Article | Script(s) | Output under `output/GSR/` (unless stated) |
+| --- | --- | --- |
+| Table 2, Table S2 | `build_features.py`, `posthoc.py` | `features/participants_qc.csv`, `posthoc/included_vs_excluded_*.csv` |
+| Table 3, Table S3, Table 13 | `loso.py`, `extras.py` | `results/` in `GSR`, `GSR_180s`, `noGSR` |
+| Table 4, Table S6 | `loso.py` | `results/paired_deltas.csv` |
+| Table 5 | `bounds_cohorts_regions.py` (margin), `bounds_male.py` | `bounds/margin_sensitivity.csv` |
+| Table 6 | `integration_harmonisation.py`, `motion.py` | `integration/`, `harmonisation/`, `motion/` |
+| Table 7 | `refit_bootstrap.py`, `refit_summary.py` | `refit/refit_summary.csv` |
+| Table 8, Figure 3 | `bounds_cohorts_regions.py` (cohort7, cohort7_180), `extras.py`, `new_site.py` | `bounds/newsite_robust.csv` |
+| Tables 9, 12, 15 | `extended.py` | `extended/` |
+| Table 10 | `bounds_cohorts_regions.py` (inflate) | `bounds/inflation.csv` |
+| Table 11 | `bounds_cohorts_regions.py` (regions) | `bounds/regions_deltas.csv` |
+| Table 14, Tables S4, S5, S7 | `posthoc.py` | `posthoc/` |
+| Table S8 | `bounds_cohorts_regions.py` (reg), `posthoc.py`, `wide_grid_fcdfc.py` | `bounds/regularisation*.csv`, `posthoc/chosen_C.csv` |
+| Table S1 | `preprocessing/slice_timing.m` | `preprocessing/slice_timing_by_cohort.csv` |
+| Figure 2 | `make_tables.py` | from `results/` |
+| Section 3.4, site identification and pooled CV | `site_identification.py`, `harmonisation_pooled.py` | `harmonisation/` |
+| Section 3.6, scan duration | `extras.py`, `duration_truncation.py` | `duration_dynamic.csv`, `duration/` |
+| Methods and Appendix A, numerical checks | `checks/` | printed |
 
-### 3. Models (`models/`)
-- `Models.m` — all model architectures: standalone LSTM, standalone TCN, standalone CNN, hybrid CNN-LSTM, hybrid CNN-TCN, and the `trainAndPredict` wrapper used throughout evaluation
-- `diagnoseCNNLSTMTraining.m` — diagnostic script used to characterize the hybrid CNN-LSTM/CNN-TCN training instability reported in the manuscript (tests architecture variants, learning rates, regularization, fixed- vs. variable-length sequences)
+Bootstrap seeds are fixed (`SEED = 20261117`). The analyses in the article were run in separate processes, so bootstrap intervals from a single `run_all.sh` run can differ in the third decimal.
 
-### 4. Evaluation (`evaluation/`)
-- `StatsToolkit.m` — all statistical methods: correct accuracy/sensitivity/specificity/F1/AUC formulas, the 5-fold cross-validation harness (`fixedTestCVHarness`), bootstrap confidence intervals, DeLong AUC confidence intervals/comparison, McNemar test, permutation null test, leave-one-site-out CV, site-only baseline, and the motion/demographics group-difference tests
-- `baselineClassifierCheck.m` — early classical-ML sanity check used during pipeline validation
-- `runModelTraining.m` — earlier full-model-suite training script (superseded by `runFinalEvaluation.m` once the hybrid architecture instability was characterized)
-- `runFinalEvaluation.m` — final, authoritative evaluation of the five reliably-trained models (LSTM, TCN, Linear SVM, Logistic Regression, Random Forest) reported in the manuscript's Table 2/3
-- `runStatisticalRigorAnalysis.m` — bootstrap/DeLong confidence intervals, McNemar test, and permutation null test reported in the manuscript
-- `runInterpretabilityAnalysis.m`, `rebuildInterpretabilityTables.m` — ROI/network-level interpretability analysis (permutation importance for classical models, occlusion analysis for LSTM/TCN)
-- `runSiteOnlyBaseline.m` — the site-membership-only baseline classifier
-- `runFigure7_CrossSite.m` — leave-one-site-out cross-validation and the corresponding figure
-- `plotFigure6_ROC.m` — ROC curve figure generation
+## Data files (`data/`)
 
-### 5. Confound analysis (`confound_analysis/`)
-- `runMotionConfoundControl.m` — confirms the head-motion group difference (Mann-Whitney U) and tests whether classification survives motion-covariate control
-- `runDemographicConfoundControl.m` — confirms age/sex group differences and tests whether classification survives sex/age-covariate control
+- `participants.csv`: the 678 eligible participants. Columns: subject_id, site, diagnosis (1 = ADHD), age, sex. This file is the input to preprocessing.
+- `sample.csv`: the same participants with cohort, TR, number of volumes, motion summaries, preprocessing outcome, inclusion in the analysed sample (645) and the reason for exclusion.
+- `preprocessing_log.csv`: every preprocessing attempt (status, normalisation mode, volumes, TR, origin shifts, run time).
 
-## Notes on reproducibility
+## Atlas (`atlas/`)
 
-- All model evaluation uses a fixed 5-fold cross-validation protocol within the training set, with each fold's model evaluated on the same held-out test set (never used for training, validation, or threshold selection). See `StatsToolkit.fixedTestCVHarness`.
-- Decision thresholds are selected via Youden's J statistic on each fold's validation data, never the test set.
-- The hybrid CNN-LSTM and CNN-TCN architectures are implemented exactly as specified in the manuscript's Figures 1-2, but were found not to train to a stable, generalizing state at the available sample size — see `models/diagnoseCNNLSTMTraining.m` for the diagnostic evidence, and the manuscript's Discussion for full interpretation. These architectures are included in this repository for transparency and reproducibility, not as recommended production code.
+230 regions:
+- 200 cortical regions from the Schaefer 2018 parcellation (7 networks);
+- 16 subcortical regions from the Melbourne Subcortex Atlas (Tian 2020, scale I);
+- 14 cerebellar regions from Buckner et al. (2011), 7 networks × 2 hemispheres.
 
-## Data Availability
-
-Raw ADHD-200 imaging and phenotypic data are available from the ADHD-200 Sample repository, part of the International Neuroimaging Data-sharing Initiative (INDI), hosted by NITRC: https://fcon_1000.projects.nitrc.org/indi/adhd200/
-
-This repository does not redistribute any ADHD-200 data.
-
-## License
-
-See [LICENSE](LICENSE).
+`WholeBrain230_labels.csv` gives each region's structure, name and network. Please cite the original atlases when using these files.
 
 ## Citation
 
-See [CITATION.cff](CITATION.cff).
+See `CITATION.cff`.
+
+## Licence
+
+MIT (see `LICENSE`).
